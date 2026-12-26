@@ -19,7 +19,12 @@ from grid_factory.physics import (
     run_n1_analysis,
     run_opf_analysis,
 )
+from grid_factory.inference import (
+    CalibrationConfig,
+    run_active_calibration_loop,
+)
 from grid_factory.twin_lab import (
+    ActiveQueryOracle,
     MaskConfig,
     apply_mask,
     evaluate_candidate_grid,
@@ -165,6 +170,93 @@ def _cmd_benchmark_mask(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_calibrate(args: argparse.Namespace) -> int:
+    grid = load_ieee_benchmark(args.case, n_zones=args.zones, seed=args.seed)
+    ntl_zone = grid.zones()[-1]
+    ds = generate_timeseries_dataset(grid, n_steps=args.steps, seed=args.seed)
+    mask_cfg = MaskConfig(
+        seed=args.seed,
+        drop_line_fraction=args.drop_frac,
+        hidden_zone=ntl_zone,
+        active_query_budget=max(5.0, args.active_rounds * 2.5),
+    )
+    problem = apply_mask(ds, mask_cfg)
+
+    n_cal = max(2, min(args.steps - 1, int(round(args.steps * 2.0 / 3.0))))
+    cal_steps = list(range(n_cal))
+    eval_steps = list(range(n_cal, args.steps))
+
+    oracle = ActiveQueryOracle(ds, problem, seed=args.seed)
+    cal_cfg = CalibrationConfig(max_nfev=7 if args.case != "ieee118" else 5)
+    act = run_active_calibration_loop(
+        problem.observed_grid,
+        problem.observations,
+        oracle=oracle,
+        cal_steps=cal_steps,
+        n_rounds=args.active_rounds,
+        n_members=args.members,
+        seed=args.seed,
+        config=cal_cfg,
+    )
+
+    masked_eval = evaluate_candidate_grid(problem.observed_grid, ds, eval_steps=eval_steps, include_stability=False)
+    init_cal_eval = evaluate_candidate_grid(
+        act.initial_ensemble.best_grid(), ds, eval_steps=eval_steps, include_stability=False
+    )
+    final_eval = evaluate_candidate_grid(act.final_grid, ds, eval_steps=eval_steps, include_stability=False)
+    coverage = act.final_ensemble.evaluate_coverage(ds, eval_steps=eval_steps)
+
+    flow_red_pct = (
+        (masked_eval.all_flow_mae_mw - final_eval.all_flow_mae_mw)
+        / max(masked_eval.all_flow_mae_mw, 1e-6)
+        * 100.0
+    )
+    loss_red_pct = (
+        (masked_eval.total_loss_mape_pct - final_eval.total_loss_mape_pct)
+        / max(masked_eval.total_loss_mape_pct, 1e-6)
+        * 100.0
+    )
+    queries = [
+        {
+            "round": r.round_index,
+            "type": r.query_executed.query_type,
+            "target": r.query_executed.target,
+            "cost": r.query_executed.cost,
+            "voi_per_cost": round(r.query_executed.voi_per_cost, 3),
+        }
+        for r in act.rounds
+        if r.query_executed is not None
+    ]
+
+    payload = {
+        "case": args.case,
+        "cal_steps": cal_steps,
+        "eval_steps": eval_steps,
+        "members": args.members,
+        "active_rounds": args.active_rounds,
+        "budget_spent": round(act.total_budget_spent, 2),
+        "queries": queries,
+        "masked_baseline": masked_eval.model_dump(),
+        "calibrated_initial": init_cal_eval.model_dump(),
+        "calibrated_final": final_eval.model_dump(),
+        "flow_mae_reduction_pct": round(flow_red_pct, 2),
+        "loss_mape_reduction_pct": round(loss_red_pct, 2),
+        "coverage": coverage.model_dump(),
+    }
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"=== GridFactory Phase 3 Calibration: {args.case} (cal={cal_steps}, eval={eval_steps}, M={args.members}) ===")
+        print(f"Masked Base  : score={masked_eval.composite_score:.4f}, flow_MAE={masked_eval.all_flow_mae_mw:.2f} MW, loss_MAPE={masked_eval.total_loss_mape_pct:.2f}%")
+        print(f"Calib Init   : score={init_cal_eval.composite_score:.4f}, flow_MAE={init_cal_eval.all_flow_mae_mw:.2f} MW, loss_MAPE={init_cal_eval.total_loss_mape_pct:.2f}%")
+        print(f"Calib+Active : score={final_eval.composite_score:.4f}, flow_MAE={final_eval.all_flow_mae_mw:.2f} MW, loss_MAPE={final_eval.total_loss_mape_pct:.2f}%")
+        print(f"Reduction    : flow_MAE={flow_red_pct:+.1f}%, loss_MAPE={loss_red_pct:+.1f}%")
+        print(f"CI90 Coverage: flow={coverage.flow_ci90_coverage:.1%}, vm={coverage.voltage_ci90_coverage:.1%}, loss={coverage.total_loss_ci90_coverage:.1%}")
+        print(f"Active Query : spent={act.total_budget_spent:.2f}, executed={queries}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="grid-factory", description="GridFactory power-grid analysis & Twin-Lab CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -184,6 +276,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_bm.add_argument("--seed", type=int, default=42)
     p_bm.add_argument("--json", action="store_true")
     p_bm.set_defaults(func=_cmd_benchmark_mask)
+
+    p_cal = sub.add_parser("calibrate", help="Run Phase 3 calibration, ensemble UQ, and active sensing")
+    p_cal.add_argument("--case", choices=["ieee14", "ieee39", "ieee118"], default="ieee39")
+    p_cal.add_argument("--steps", type=int, default=12)
+    p_cal.add_argument("--zones", type=int, default=3)
+    p_cal.add_argument("--drop-frac", type=float, default=0.12)
+    p_cal.add_argument("--members", type=int, default=4)
+    p_cal.add_argument("--active-rounds", type=int, default=2)
+    p_cal.add_argument("--seed", type=int, default=42)
+    p_cal.add_argument("--json", action="store_true")
+    p_cal.set_defaults(func=_cmd_calibrate)
 
     return parser
 

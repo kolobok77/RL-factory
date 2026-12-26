@@ -18,6 +18,7 @@ from grid_factory.core.schema import (
     Provenance,
     SnapshotObservation,
 )
+from grid_factory.physics.power_flow import run_ac_power_flow
 from grid_factory.physics.security import _find_true_bridges_multigraph
 from grid_factory.twin_lab.benchmarks import TwinGroundTruthDataset
 
@@ -127,11 +128,17 @@ def apply_mask(dataset: TwinGroundTruthDataset, config: MaskConfig | None = None
                 prior = nearest_voltage_prior(vn)
                 r_mult = float(np.exp(rng.normal(0.0, cfg.param_noise_sigma_log)))
                 x_mult = float(np.exp(rng.normal(0.0, cfg.param_noise_sigma_log)))
-                # Keep physically plausible order of magnitude while introducing genuine calibration error.
-                if ln.r_ohm_per_km > 0:
-                    ln.r_ohm_per_km = float(0.4 * ln.r_ohm_per_km + 0.6 * prior.r_ohm_per_km) * r_mult
-                ln.x_ohm_per_km = float(0.4 * abs(ln.x_ohm_per_km) + 0.6 * prior.x_ohm_per_km) * x_mult
-                ln.c_nf_per_km = float(prior.c_nf_per_km)
+                # Guard against MATPOWER low-vn_kv lines (e.g. IEEE 14 0.208 kV) where absolute catalog ohms blow up Z_pu.
+                if vn < 10.0 or abs(ln.x_ohm_per_km) < 0.05 * prior.x_ohm_per_km:
+                    bias = float(rng.choice([-0.45, 0.55]))
+                    if ln.r_ohm_per_km > 0:
+                        ln.r_ohm_per_km = float(ln.r_ohm_per_km * math.exp(bias) * r_mult)
+                    ln.x_ohm_per_km = float(abs(ln.x_ohm_per_km) * math.exp(bias) * x_mult)
+                else:
+                    if ln.r_ohm_per_km > 0:
+                        ln.r_ohm_per_km = float(0.4 * ln.r_ohm_per_km + 0.6 * prior.r_ohm_per_km) * r_mult
+                    ln.x_ohm_per_km = float(0.4 * abs(ln.x_ohm_per_km) + 0.6 * prior.x_ohm_per_km) * x_mult
+                    ln.c_nf_per_km = float(prior.c_nf_per_km)
                 ln.r_uncertainty_rel = max(cfg.param_noise_sigma_log, 0.15)
                 ln.x_uncertainty_rel = max(cfg.param_noise_sigma_log, 0.15)
                 ln.provenance = Provenance.INFERRED
@@ -178,6 +185,16 @@ def apply_mask(dataset: TwinGroundTruthDataset, config: MaskConfig | None = None
                 )
                 lid += 1
         obs_grid.loads = new_loads
+
+    # Ensure masked starting model is AC-feasible; damp coarsened impedances once toward base if needed.
+    if coarsened_ids and not run_ac_power_flow(obs_grid).converged:
+        base_line_map = {ln.line_id: ln for ln in dataset.base_grid.lines}
+        coarsened_set = set(coarsened_ids)
+        for ln in obs_grid.lines:
+            if ln.line_id in coarsened_set and ln.line_id in base_line_map:
+                bl = base_line_map[ln.line_id]
+                ln.r_ohm_per_km = 0.5 * (ln.r_ohm_per_km + bl.r_ohm_per_km)
+                ln.x_ohm_per_km = 0.5 * (ln.x_ohm_per_km + bl.x_ohm_per_km)
 
     # 5. Select observed buses & lines for public telemetry (favor tie lines + non-hidden zone).
     all_buses = [b.bus_id for b in obs_grid.buses if b.zone != cfg.hidden_zone]
