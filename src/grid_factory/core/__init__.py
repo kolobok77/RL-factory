@@ -1,5 +1,6 @@
 """Core Canonical Grid IR, engineering priors, and external adapters."""
 
+from grid_factory.core.adapters import use_numba
 from grid_factory.core.priors import (
     FUEL_DYNAMIC_PRIORS,
     VOLTAGE_CLASS_PRIORS,
@@ -38,4 +39,5 @@ __all__ = [
     "VoltageClassPrior",
     "compute_dlr_adjustments",
     "nearest_voltage_prior",
+    "use_numba",
 ]

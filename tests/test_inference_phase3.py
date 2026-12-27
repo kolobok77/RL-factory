@@ -6,6 +6,7 @@ import networkx as nx
 import numpy as np
 
 from grid_factory.cli import main as cli_main
+from grid_factory.core.schema import Provenance
 from grid_factory.inference import (
     CalibrationConfig,
     build_calibrated_ensemble,
@@ -13,6 +14,7 @@ from grid_factory.inference import (
     compute_ward_equivalent,
     infer_missing_transformers,
     run_active_calibration_loop,
+    synthesize_hidden_corridors,
 )
 from grid_factory.physics import run_ac_power_flow
 from grid_factory.twin_lab import (
@@ -203,6 +205,70 @@ def test_active_sensing_loop_improves_and_respects_budget() -> None:
 
     final_eval = evaluate_candidate_grid(res.final_grid, ds, eval_steps=[4, 5], include_stability=False)
     assert final_eval.composite_score > masked_eval.composite_score
+
+
+def test_synthesize_hidden_corridors_proposes_feasible_links() -> None:
+    for case_name in ("ieee14", "ieee39"):
+        grid = load_ieee_benchmark(case_name, n_zones=3, seed=42)
+        ds = generate_timeseries_dataset(grid, n_steps=6, seed=42)
+        problem = apply_mask(ds, MaskConfig(seed=42, drop_line_fraction=0.10, hidden_zone=grid.zones()[-1]))
+
+        existing_ids = {ln.line_id for ln in problem.observed_grid.lines}
+        existing_pairs = {
+            (min(ln.from_bus, ln.to_bus), max(ln.from_bus, ln.to_bus))
+            for ln in problem.observed_grid.lines
+            if ln.in_service
+        }
+        existing_pairs |= {
+            (min(tr.hv_bus, tr.lv_bus), max(tr.hv_bus, tr.lv_bus))
+            for tr in problem.observed_grid.transformers
+            if tr.in_service
+        }
+        bus_map = problem.observed_grid.bus_map()
+
+        aug, added = synthesize_hidden_corridors(problem.observed_grid, problem.observations, max_candidates=3)
+        assert 1 <= len(added) <= 3
+        seen_new_ids: set[int] = set()
+        for ln in added:
+            assert ln.provenance == Provenance.SYNTHETIC
+            assert ln.line_id not in existing_ids
+            assert ln.line_id not in seen_new_ids
+            seen_new_ids.add(ln.line_id)
+            assert ln.from_bus != ln.to_bus
+            pair = (min(ln.from_bus, ln.to_bus), max(ln.from_bus, ln.to_bus))
+            assert pair not in existing_pairs
+            existing_pairs.add(pair)
+            vu = bus_map[ln.from_bus].vn_kv
+            vv = bus_map[ln.to_bus].vn_kv
+            assert abs(vu - vv) / max(vu, vv) <= 0.05
+
+        pf = run_ac_power_flow(aug)
+        assert pf.converged
+
+
+def test_calibration_preserves_or_improves_stability_metrics() -> None:
+    grid = load_ieee_benchmark("ieee14", n_zones=3, seed=42)
+    ds = generate_timeseries_dataset(grid, n_steps=6, seed=42)
+    problem = apply_mask(ds, MaskConfig(seed=42, drop_line_fraction=0.08, hidden_zone=grid.zones()[-1]))
+
+    masked_eval = evaluate_candidate_grid(problem.observed_grid, ds, eval_steps=[4, 5], include_stability=True)
+    cal = calibrate_grid(
+        problem.observed_grid,
+        problem.observations,
+        cal_steps=[0, 1, 2, 3],
+        config=CalibrationConfig(max_cal_snapshots=2, max_nfev=6),
+        seed=42,
+    )
+    cal_eval = evaluate_candidate_grid(cal.calibrated_grid, ds, eval_steps=[4, 5], include_stability=True)
+
+    assert cal_eval.n1_critical_f1 is not None
+    assert cal_eval.lambda_max_error is not None
+    assert cal_eval.freq_nadir_error_hz is not None
+    assert masked_eval.lambda_max_error is not None
+    assert masked_eval.freq_nadir_error_hz is not None
+    assert cal_eval.composite_score > masked_eval.composite_score
+    assert cal_eval.lambda_max_error <= masked_eval.lambda_max_error + 0.15
+    assert cal_eval.freq_nadir_error_hz <= masked_eval.freq_nadir_error_hz + 0.05
 
 
 def test_cli_calibrate_smoke() -> None:

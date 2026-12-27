@@ -12,17 +12,17 @@ from grid_factory.core import (
     compute_dlr_adjustments,
     nearest_voltage_prior,
 )
-from grid_factory.core.adapters import from_pandapower, to_pandapower
+from grid_factory.core.adapters import from_pandapower, to_pandapower, use_numba
 
 
 @pytest.mark.parametrize("case_fn", [pn.case14, pn.case39, pn.case118])
 def test_pandapower_round_trip_exact(case_fn) -> None:
     orig = case_fn()
-    pp.runpp(orig, numba=False)
+    pp.runpp(orig, numba=use_numba())
 
     grid = from_pandapower(orig, name=case_fn.__name__)
     rebuilt = to_pandapower(grid)
-    pp.runpp(rebuilt, numba=False)
+    pp.runpp(rebuilt, numba=use_numba())
 
     vm_orig = orig.res_bus["vm_pu"].sort_index().to_numpy()
     vm_rt = rebuilt.res_bus["vm_pu"].sort_index().to_numpy()

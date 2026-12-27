@@ -213,7 +213,6 @@ def run_active_calibration_loop(
     """Execute budgeted active data acquisition + ensemble recalibration loop."""
     working_grid = observed_grid.clone()
     working_obs = observations.model_copy(deep=True)
-    load_prior_weights: dict[int, float] = {}
     queried_history: set[tuple[str, str]] = set()
 
     initial_ens = build_calibrated_ensemble(
@@ -244,8 +243,6 @@ def run_active_calibration_loop(
             zone = str(chosen.target)
             shares = oracle.query_zone_load_proxies(zone)
             if shares:
-                for bid, w in shares.items():
-                    load_prior_weights[bid] = w
                 bus_map = working_grid.bus_map()
                 z_lp = {z: 0.0 for z in working_grid.zones()}
                 z_lq = {z: 0.0 for z in working_grid.zones()}
@@ -302,6 +299,8 @@ def run_active_calibration_loop(
             n_members=n_members,
             seed=seed + (r_idx + 1) * 17,
             config=round_cfg,
+            # Queried zone shares are already applied to working_grid with Provenance.OBSERVED,
+            # so calibration keeps them fixed instead of re-disaggregating from a prior dictionary.
             load_prior_weights=None,
         )
         loss_std, flow_std = _ensemble_uncertainty_summary(current_ens, working_obs)

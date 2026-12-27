@@ -10,7 +10,7 @@ import pandapower as pp
 from pydantic import BaseModel, Field
 from scipy.optimize import least_squares
 
-from grid_factory.core.adapters import to_pandapower
+from grid_factory.core.adapters import to_pandapower, use_numba
 from grid_factory.core.priors import compute_dlr_adjustments
 from grid_factory.core.schema import GridModel, ObservationBundle, Provenance, SnapshotObservation
 from grid_factory.inference.synthesis import disaggregate_zonal_loads
@@ -413,10 +413,10 @@ def calibrate_grid(
                 if warm_vm_by_snap[s_i] is not None and warm_va_by_snap[s_i] is not None:
                     net.res_bus["vm_pu"] = warm_vm_by_snap[s_i]
                     net.res_bus["va_degree"] = warm_va_by_snap[s_i]
-                    pp.runpp(net, algorithm="nr", init="results", numba=False, max_iteration=20, tolerance_mva=1e-6)
+                    pp.runpp(net, algorithm="nr", init="results", numba=use_numba(), max_iteration=20, tolerance_mva=1e-6)
                     converged = bool(net.converged)
                 if not converged:
-                    pp.runpp(net, algorithm="nr", init="auto", numba=False, max_iteration=30, tolerance_mva=1e-6)
+                    pp.runpp(net, algorithm="nr", init="auto", numba=use_numba(), max_iteration=30, tolerance_mva=1e-6)
                     converged = bool(net.converged)
             except Exception:
                 converged = False

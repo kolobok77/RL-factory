@@ -11,7 +11,7 @@ import pandapower as pp
 import pandapower.networks as pn
 from pydantic import BaseModel, Field
 
-from grid_factory.core.adapters import from_pandapower, to_pandapower
+from grid_factory.core.adapters import from_pandapower, to_pandapower, use_numba
 from grid_factory.core.priors import FUEL_DYNAMIC_PRIORS, nearest_voltage_prior
 from grid_factory.core.schema import GridModel
 from grid_factory.physics.power_flow import PowerFlowResult, run_ac_power_flow
@@ -129,7 +129,7 @@ def load_ieee_benchmark(
 
     # Run base AC PF to calibrate realistic finite thermal limits where MATPOWER has huge defaults.
     pf_net = to_pandapower(grid)
-    pp.runpp(pf_net, numba=False, max_iteration=40)
+    pp.runpp(pf_net, numba=use_numba(), max_iteration=40)
     if len(pf_net.res_ext_grid) > 0:
         eg_p_by_bus = {
             int(pf_net.ext_grid.loc[idx, "bus"]): float(pf_net.res_ext_grid.loc[idx, "p_mw"])

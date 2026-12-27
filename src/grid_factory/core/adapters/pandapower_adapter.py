@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import copy
+import functools
+import importlib.util
 import math
+import os
 from typing import Any
 
 import numpy as np
@@ -22,6 +25,15 @@ from grid_factory.core.schema import (
     StaticGenSpec,
     TransformerSpec,
 )
+
+
+@functools.lru_cache(maxsize=1)
+def use_numba() -> bool:
+    """Return True if numba is installed and not disabled via GRID_FACTORY_NUMBA=0."""
+    env = os.environ.get("GRID_FACTORY_NUMBA", "").strip().lower()
+    if env in ("0", "false", "no", "off"):
+        return False
+    return importlib.util.find_spec("numba") is not None
 
 
 def _is_missing(val: Any) -> bool:

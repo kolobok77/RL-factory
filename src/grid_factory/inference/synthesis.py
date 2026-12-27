@@ -533,18 +533,49 @@ def synthesize_hidden_corridors(
     added: list[LineSpec] = []
     next_id = max((ln.line_id for ln in work.lines), default=-1) + 1
     for _score, u, v in candidates[:max_candidates]:
-        prior = nearest_voltage_prior(bus_map[u].vn_kv)
+        vn = bus_map[u].vn_kv
+        prior = nearest_voltage_prior(vn)
+        if vn < 10.0:
+            same_cls = [
+                el
+                for el in work.lines
+                if el.in_service
+                and abs(bus_map[el.from_bus].vn_kv - vn) / max(vn, 1e-6) <= 0.05
+                and el.x_ohm_per_km != 0.0
+            ]
+            if same_cls:
+                r_base = float(np.median([el.r_ohm_per_km for el in same_cls]))
+                x_base = float(np.median([abs(el.x_ohm_per_km) for el in same_cls]))
+                c_base = float(np.median([el.c_nf_per_km for el in same_cls]))
+                i_base = float(np.median([el.max_i_ka for el in same_cls]))
+                length_km = float(np.median([el.length_km for el in same_cls]))
+            else:
+                r_base, x_base, c_base, i_base, length_km = (
+                    prior.r_ohm_per_km,
+                    prior.x_ohm_per_km,
+                    prior.c_nf_per_km,
+                    prior.max_i_ka,
+                    40.0,
+                )
+        else:
+            r_base, x_base, c_base, i_base, length_km = (
+                prior.r_ohm_per_km,
+                prior.x_ohm_per_km,
+                prior.c_nf_per_km,
+                prior.max_i_ka,
+                40.0,
+            )
         # Start conservative (high impedance) so calibration can tighten or effectively disable it.
         ln = LineSpec(
             line_id=next_id,
             name=f"CandCorridor_{u}_{v}",
             from_bus=u,
             to_bus=v,
-            length_km=40.0,
-            r_ohm_per_km=prior.r_ohm_per_km * 2.5,
-            x_ohm_per_km=prior.x_ohm_per_km * 2.5,
-            c_nf_per_km=prior.c_nf_per_km * 0.5,
-            max_i_ka=prior.max_i_ka,
+            length_km=max(length_km, 0.1),
+            r_ohm_per_km=max(r_base * 2.5, 0.0),
+            x_ohm_per_km=max(x_base * 2.5, 1e-4),
+            c_nf_per_km=max(c_base * 0.5, 0.0),
+            max_i_ka=max(i_base, 1e-3),
             in_service=True,
             provenance=Provenance.SYNTHETIC,
             r_uncertainty_rel=0.60,

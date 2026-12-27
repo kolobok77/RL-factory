@@ -82,7 +82,8 @@ def apply_mask(dataset: TwinGroundTruthDataset, config: MaskConfig | None = None
     # 2. Drop non-bridge lines (keeping graph connected).
     dropped_ids: list[int] = []
     bridge_keys = _find_true_bridges_multigraph(obs_grid)
-    candidates: list[int] = []
+    priority_candidates: list[int] = []
+    other_candidates: list[int] = []
     for ln in obs_grid.lines:
         if not ln.in_service:
             continue
@@ -91,16 +92,18 @@ def apply_mask(dataset: TwinGroundTruthDataset, config: MaskConfig | None = None
         if ln.line_id in tie_lines:
             continue
         if cfg.hidden_zone and (bus_map[ln.from_bus].zone == cfg.hidden_zone or bus_map[ln.to_bus].zone == cfg.hidden_zone):
-            candidates.insert(0, ln.line_id)
+            priority_candidates.append(ln.line_id)
         elif cfg.hide_below_kv is not None and bus_map[ln.from_bus].vn_kv < cfg.hide_below_kv:
-            candidates.insert(0, ln.line_id)
+            priority_candidates.append(ln.line_id)
         else:
-            candidates.append(ln.line_id)
+            other_candidates.append(ln.line_id)
 
     n_target_drop = int(round(cfg.drop_line_fraction * len(obs_grid.lines)))
-    if n_target_drop > 0 and candidates:
-        # Shuffle non-prioritized section lightly while keeping deterministic seed.
-        rng.shuffle(candidates)
+    if n_target_drop > 0 and (priority_candidates or other_candidates):
+        # Preserve priority for hidden-zone / below-kV lines while shuffling deterministically within each tier.
+        rng.shuffle(priority_candidates)
+        rng.shuffle(other_candidates)
+        candidates = priority_candidates + other_candidates
         for lid in candidates:
             if len(dropped_ids) >= n_target_drop:
                 break

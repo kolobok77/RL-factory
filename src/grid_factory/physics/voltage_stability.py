@@ -9,7 +9,7 @@ import pandapower as pp
 import scipy.linalg as sla
 from pydantic import BaseModel, Field
 
-from grid_factory.core.adapters import to_pandapower
+from grid_factory.core.adapters import to_pandapower, use_numba
 from grid_factory.core.schema import GridModel
 from grid_factory.physics.power_flow import _solve_pp_with_fallback
 
@@ -273,7 +273,7 @@ def compute_pv_curve(
                 algorithm="nr",
                 init="results",
                 enforce_q_lims=enforce_q_lims,
-                numba=False,
+                numba=use_numba(),
                 max_iteration=25,
                 tolerance_mva=1e-6,
             )
@@ -361,7 +361,7 @@ def compute_qv_curve(
                 algorithm="nr",
                 init="results",
                 enforce_q_lims=False,
-                numba=False,
+                numba=use_numba(),
                 max_iteration=25,
                 tolerance_mva=1e-7,
             )
@@ -387,7 +387,7 @@ def compute_qv_curve(
                 algorithm="nr",
                 init="results",
                 enforce_q_lims=False,
-                numba=False,
+                numba=use_numba(),
                 max_iteration=25,
                 tolerance_mva=1e-7,
             )

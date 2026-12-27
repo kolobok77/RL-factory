@@ -9,7 +9,7 @@ import numpy as np
 import pandapower as pp
 from pydantic import BaseModel, Field
 
-from grid_factory.core.adapters import to_pandapower
+from grid_factory.core.adapters import to_pandapower, use_numba
 from grid_factory.core.schema import GridModel
 from grid_factory.physics.power_flow import _solve_pp_with_fallback, extract_power_flow_result
 
@@ -70,7 +70,7 @@ def compute_loss_sensitivity_factors(
         net.res_bus["vm_pu"] = base_vm
         net.res_bus["va_degree"] = base_va
         try:
-            pp.runpp(net, algorithm="nr", init="results", enforce_q_lims=False, numba=False, max_iteration=20, tolerance_mva=1e-8)
+            pp.runpp(net, algorithm="nr", init="results", enforce_q_lims=False, numba=use_numba(), max_iteration=20, tolerance_mva=1e-8)
             if bool(net.converged):
                 new_loss = float(net.res_line["pl_mw"].sum() + net.res_trafo["pl_mw"].sum())
                 # Derivative with respect to load withdrawal (+delta_p load); injection LSF is negative of this.

@@ -10,7 +10,7 @@ import numpy as np
 import pandapower as pp
 from pydantic import BaseModel, Field
 
-from grid_factory.core.adapters import to_pandapower
+from grid_factory.core.adapters import to_pandapower, use_numba
 from grid_factory.core.priors import compute_dlr_adjustments
 from grid_factory.core.schema import GridModel
 
@@ -92,7 +92,7 @@ def _solve_pp_with_fallback(
                 algorithm="nr",
                 enforce_q_lims=enforce_q_lims,
                 calculate_voltage_angles=calculate_voltage_angles,
-                numba=False,
+                numba=use_numba(),
                 max_iteration=40,
                 tolerance_mva=1e-8,
                 **opts,
@@ -123,7 +123,7 @@ def _solve_pp_with_fallback(
                     init="flat" if i == 0 else "results",
                     enforce_q_lims=enforce_q_lims if i == len(ramps) - 1 else False,
                     calculate_voltage_angles=calculate_voltage_angles,
-                    numba=False,
+                    numba=use_numba(),
                     max_iteration=40,
                     tolerance_mva=1e-8,
                 )
