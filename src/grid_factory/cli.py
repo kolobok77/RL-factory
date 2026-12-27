@@ -8,6 +8,11 @@ import sys
 import time
 from typing import Sequence
 
+from grid_factory.dashboard import (
+    build_dashboard_snapshot,
+    create_dashboard_app,
+    export_html_report,
+)
 from grid_factory.inference import (
     CalibrationConfig,
     run_active_calibration_loop,
@@ -461,6 +466,44 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_report(args: argparse.Namespace) -> int:
+    snap = build_dashboard_snapshot(
+        case_name=args.case,
+        zones=args.zones,
+        seed=args.seed,
+        registry_dir=args.registry_dir,
+        include_opf=not args.no_opf,
+    )
+    out_path = export_html_report(snap, args.output)
+    payload = {
+        "case": snap.case_name,
+        "output_path": str(out_path),
+        "bytes": out_path.stat().st_size,
+        "n_buses": snap.summary.get("n_buses"),
+        "n_lines": snap.summary.get("n_lines"),
+        "total_loss_p_mw": snap.summary.get("total_loss_p_mw"),
+        "registry_champion": snap.registry.get("champion_version") if snap.registry else None,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"=== GridFactory HTML Report Exported: {out_path} ({payload['bytes']:,} bytes) ===")
+        print(f"Case={snap.case_name}, buses={payload['n_buses']}, lines={payload['n_lines']}, loss={payload['total_loss_p_mw']} MW, champion={payload['registry_champion']}")
+    return 0
+
+
+def _cmd_dashboard(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    app = create_dashboard_app(
+        default_case=args.case,
+        registry_dir=args.registry_dir,
+        include_opf=not args.no_opf,
+    )
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="grid-factory", description="GridFactory power-grid analysis & Twin-Lab CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -515,6 +558,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--seed", type=int, default=42)
     p_ev.add_argument("--json", action="store_true")
     p_ev.set_defaults(func=_cmd_evolve)
+
+    p_rep = sub.add_parser("report", help="Export a self-contained zero-network HTML dashboard report")
+    p_rep.add_argument("--case", choices=["ieee14", "ieee39", "ieee118"], default="ieee39")
+    p_rep.add_argument("--zones", type=int, default=3)
+    p_rep.add_argument("--output", type=str, default="grid_factory_report.html")
+    p_rep.add_argument("--registry-dir", type=str, default=None)
+    p_rep.add_argument("--no-opf", action="store_true")
+    p_rep.add_argument("--seed", type=int, default=42)
+    p_rep.add_argument("--json", action="store_true")
+    p_rep.set_defaults(func=_cmd_report)
+
+    p_dash = sub.add_parser("dashboard", help="Launch interactive FastAPI dashboard server")
+    p_dash.add_argument("--case", choices=["ieee14", "ieee39", "ieee118"], default="ieee39")
+    p_dash.add_argument("--host", type=str, default="127.0.0.1")
+    p_dash.add_argument("--port", type=int, default=8000)
+    p_dash.add_argument("--registry-dir", type=str, default=None)
+    p_dash.add_argument("--no-opf", action="store_true")
+    p_dash.set_defaults(func=_cmd_dashboard)
 
     return parser
 

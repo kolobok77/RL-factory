@@ -2,7 +2,7 @@
 
 Self-improving power-grid modeling platform for technical/non-technical loss decomposition and static/dynamic stability analysis under partial observability.
 
-## Implemented Phases (0 -> 1 -> 2 -> 3 -> 4 -> 5)
+## Implemented Phases (0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6)
 
 - **Core (`src/grid_factory/core/`)**:
   - `schema.py`: solver-independent Pydantic v2 `Canonical Grid IR` (`GridModel`, `BusSpec`, `LineSpec`, `TransformerSpec`, `GeneratorSpec`, `StaticGenSpec`, `LoadSpec`, `ShuntSpec`, `Provenance`, `ObservationBundle`).
@@ -32,13 +32,17 @@ Self-improving power-grid modeling platform for technical/non-technical loss dec
   - `evolution.py`: separable CMA-ES continuous parameter refinement (`run_cma_es_refinement`) reusing a single `pandapowerNet`, plus 2D `(topo_bin, impedance_bin)` `MAPElitesArchive` quality-diversity exploration (`run_map_elites_search`).
   - `ppo_controller.py`: CPU PyTorch clipped PPO meta-controller with dynamic action masking, synthetic meta-MDP pretraining, GAE updates, and safe `weights_only=True` checkpointing.
   - `loop.py`: closed-loop `run_self_improvement_loop` orchestrating calibration, sep-CMA-ES, MAP-Elites, multi-topology `HiddenLinkGNN` completion, budgeted active queries, and PI-GNN adaptation behind a strict out-of-sample promotion gate.
+- **Interactive Dashboard & HTML Report (`src/grid_factory/dashboard/`)**:
+  - `report_builder.py`: JSON-safe `DashboardSnapshot` combining topology, provenance, losses/OPF, N-1, PV/QV, frequency/transient stability curves, and `ModelRegistry` history.
+  - `html_export.py`: self-contained zero-network interactive HTML dashboard (SVG network map with zone/provenance filters & inspector, loss decomposition, stability plots, RL-Factory version chart, light/dark toggle).
+  - `app.py`: FastAPI REST backend & live web UI (`/`, `/api/health`, `/api/snapshot`, `/api/analyze`, `/api/registry`, `/api/registry/rollback/{version}`, `/api/evolve`, `/api/report.html`).
 
 ## Installation
 
 ```bash
 pip install -e ".[dev]"
-# Optional extras: fast numba acceleration and CPU PyTorch ML surrogates
-pip install -e ".[dev,fast]"
+# Optional extras: fast numba acceleration, CPU PyTorch ML surrogates, and FastAPI dashboard
+pip install -e ".[dev,fast,web]"
 pip install --index-url https://download.pytorch.org/whl/cpu torch
 pip install --no-deps -e ".[ml]"
 ```
@@ -61,11 +65,16 @@ grid-factory surrogate --case ieee39 --n-samples 60 --epochs 40 --steps 9
 # Run Phase 5 RL-Factory self-improvement loop with walk-forward promotion gate
 grid-factory evolve --case ieee39 --steps 9 --iterations 4 --budget 5.0
 
+# Export self-contained zero-network HTML dashboard report
+grid-factory report --case ieee39 --output grid_factory_report.html --registry-dir .grid_factory_registry
+
+# Launch interactive FastAPI dashboard server
+grid-factory dashboard --case ieee39 --port 8000
+
 # Run test suite
 pytest -v
 ```
 
 ## Planned Next Phases
 
-- **Phase 6**: Interactive FastAPI dashboard and self-contained HTML report export.
 - **Phase 7**: Real open-data ingestion connectors (OSM, Open-Meteo, WRI GPPD, ENTSO-E / CSV telemetry).

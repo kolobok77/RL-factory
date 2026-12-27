@@ -20,12 +20,17 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "httpx>=0.27",
 ]
 ml = [
     "torch>=2.2",
 ]
 fast = [
     "numba>=0.60",
+]
+web = [
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
 ]
 
 [project.scripts]
