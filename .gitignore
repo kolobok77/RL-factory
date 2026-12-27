@@ -12,3 +12,4 @@ venv/
 runs/
 *.parquet
 *.h5
+.grid_factory_registry/

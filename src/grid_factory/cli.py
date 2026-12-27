@@ -24,6 +24,11 @@ from grid_factory.physics import (
     run_n1_analysis,
     run_opf_analysis,
 )
+from grid_factory.rl_factory import (
+    ModelRegistry,
+    SelfImprovementConfig,
+    run_self_improvement_loop,
+)
 from grid_factory.surrogate import (
     LinkCompletionConfig,
     PIGNNConfig,
@@ -357,6 +362,105 @@ def _cmd_surrogate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_evolve(args: argparse.Namespace) -> int:
+    grid = load_ieee_benchmark(args.case, n_zones=args.zones, seed=args.seed)
+    ds = generate_timeseries_dataset(grid, n_steps=args.steps, seed=args.seed)
+    mask_cfg = MaskConfig(
+        seed=args.seed,
+        drop_line_fraction=args.drop_frac,
+        hidden_zone=grid.zones()[-1],
+        active_query_budget=args.budget,
+    )
+    problem = apply_mask(ds, mask_cfg)
+
+    # 3-way non-overlapping temporal split: train (~50%) / gate (~20%) / external GT test (~30%).
+    n_steps = args.steps
+    n_test = max(1, int(round(n_steps * 0.30)))
+    n_gate = max(1, int(round(n_steps * 0.20)))
+    n_train = max(2, n_steps - n_gate - n_test)
+    if n_train + n_gate + n_test > n_steps:
+        n_test = max(1, n_steps - n_train - n_gate)
+    train_steps = list(range(n_train))
+    gate_val_steps = list(range(n_train, n_train + n_gate))
+    test_steps = list(range(n_train + n_gate, n_steps))
+    if not test_steps:
+        test_steps = list(gate_val_steps)
+
+    oracle = ActiveQueryOracle(ds, problem, budget=args.budget, seed=args.seed) if args.budget > 0.0 else None
+    pretrain_grids = [load_ieee_benchmark("ieee14", n_zones=args.zones, seed=args.seed)] if args.case != "ieee14" else []
+    evo_cfg = SelfImprovementConfig(
+        n_iterations=args.iterations,
+        pretrain_ppo_episodes=24,
+        train_surrogate=not args.no_surrogate,
+        seed=args.seed,
+    )
+    report = run_self_improvement_loop(
+        problem.observed_grid,
+        problem.observations,
+        registry_dir=args.registry_dir,
+        oracle=oracle,
+        train_steps=train_steps,
+        gate_val_steps=gate_val_steps,
+        pretrain_link_grids=pretrain_grids,
+        config=evo_cfg,
+    )
+
+    # External Twin-Lab GT evaluation strictly AFTER loop finishes (never visible inside the loop).
+    masked_gt = evaluate_candidate_grid(problem.observed_grid, ds, eval_steps=test_steps, include_stability=False)
+    champ_gt = evaluate_candidate_grid(report.champion_grid, ds, eval_steps=test_steps, include_stability=False)
+    reg_summary = ModelRegistry(args.registry_dir).export_summary()
+
+    flow_red_pct = (
+        (masked_gt.all_flow_mae_mw - champ_gt.all_flow_mae_mw) / max(masked_gt.all_flow_mae_mw, 1e-6) * 100.0
+    )
+    loss_red_pct = (
+        (masked_gt.total_loss_mape_pct - champ_gt.total_loss_mape_pct) / max(masked_gt.total_loss_mape_pct, 1e-6) * 100.0
+    )
+
+    payload = {
+        "case": args.case,
+        "registry_dir": args.registry_dir,
+        "splits": {"train": train_steps, "gate": gate_val_steps, "test": test_steps},
+        "baseline_version": report.baseline_version,
+        "champion_version": report.champion_version,
+        "n_promotions": report.n_promotions,
+        "n_rejections": report.n_rejections,
+        "total_budget_spent": round(report.total_budget_spent, 2),
+        "baseline_public": report.baseline_public_metrics.model_dump(),
+        "champion_public": report.champion_public_metrics.model_dump(),
+        "external_gt_masked": masked_gt.model_dump(),
+        "external_gt_champion": champ_gt.model_dump(),
+        "flow_mae_reduction_pct": round(flow_red_pct, 2),
+        "loss_mape_reduction_pct": round(loss_red_pct, 2),
+        "iterations": [it.model_dump() for it in report.iterations],
+        "registry": reg_summary,
+    }
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(
+            f"=== GridFactory Phase 5 RL-Factory: {args.case} "
+            f"(train={train_steps}, gate={gate_val_steps}, test={test_steps}) ==="
+        )
+        for it in report.iterations:
+            status = "PROMOTE" if it.promoted else "REJECT "
+            print(
+                f"  iter {it.iteration}: {it.action:18s} -> v{it.candidate_version} [{status}] "
+                f"pub={it.public_score:.4f} cost={it.obs_mismatch_cost:.4f} r={it.reward:+.3f} ({it.elapsed_s:.1f}s) | {it.promotion_reason}"
+            )
+        print(
+            f"Public Gate : v{report.baseline_version} score={report.baseline_public_metrics.public_score:.4f} "
+            f"-> v{report.champion_version} score={report.champion_public_metrics.public_score:.4f} "
+            f"(promoted={report.n_promotions}, rejected={report.n_rejections}, budget_spent={report.total_budget_spent:.2f})"
+        )
+        print(
+            f"External GT : masked score={masked_gt.composite_score:.4f} (flow={masked_gt.all_flow_mae_mw:.2f} MW, loss={masked_gt.total_loss_mape_pct:.2f}%) "
+            f"-> champ score={champ_gt.composite_score:.4f} (flow={champ_gt.all_flow_mae_mw:.2f} MW [{flow_red_pct:+.1f}%], loss={champ_gt.total_loss_mape_pct:.2f}% [{loss_red_pct:+.1f}%])"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="grid-factory", description="GridFactory power-grid analysis & Twin-Lab CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -398,6 +502,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_sur.add_argument("--seed", type=int, default=42)
     p_sur.add_argument("--json", action="store_true")
     p_sur.set_defaults(func=_cmd_surrogate)
+
+    p_ev = sub.add_parser("evolve", help="Run Phase 5 RL-Factory self-improvement loop and versioned registry")
+    p_ev.add_argument("--case", choices=["ieee14", "ieee39", "ieee118"], default="ieee39")
+    p_ev.add_argument("--zones", type=int, default=3)
+    p_ev.add_argument("--steps", type=int, default=9)
+    p_ev.add_argument("--drop-frac", type=float, default=0.10)
+    p_ev.add_argument("--iterations", type=int, default=4)
+    p_ev.add_argument("--budget", type=float, default=5.0)
+    p_ev.add_argument("--registry-dir", type=str, default=".grid_factory_registry")
+    p_ev.add_argument("--no-surrogate", action="store_true")
+    p_ev.add_argument("--seed", type=int, default=42)
+    p_ev.add_argument("--json", action="store_true")
+    p_ev.set_defaults(func=_cmd_evolve)
 
     return parser
 

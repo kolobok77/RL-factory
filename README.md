@@ -2,7 +2,7 @@
 
 Self-improving power-grid modeling platform for technical/non-technical loss decomposition and static/dynamic stability analysis under partial observability.
 
-## Implemented Phases (0 -> 1 -> 2 -> 3 -> 4)
+## Implemented Phases (0 -> 1 -> 2 -> 3 -> 4 -> 5)
 
 - **Core (`src/grid_factory/core/`)**:
   - `schema.py`: solver-independent Pydantic v2 `Canonical Grid IR` (`GridModel`, `BusSpec`, `LineSpec`, `TransformerSpec`, `GeneratorSpec`, `StaticGenSpec`, `LoadSpec`, `ShuntSpec`, `Provenance`, `ObservationBundle`).
@@ -27,6 +27,11 @@ Self-improving power-grid modeling platform for technical/non-technical loss dec
   - `graph_data.py`: pure PyTorch graph encoder and exact differentiable AC power-flow physics layer (matching `pandapower` to machine precision on IEEE 14/39) plus diverse operating-point dataset generation.
   - `pi_gnn.py`: gated edge-conditioned message-passing `PhysicsInformedGridGNN` with hard bus-type state constraints, Kirchhoff residual training, observation-only semi-supervised adaptation, single-pass batched N-1 screening, and safe `weights_only=True` checkpointing.
   - `link_completion.py`: `HiddenLinkGNN` trained strictly self-supervised via random non-bridge line masking, paired with physics-gated greedy topology completion verifying improvement on public telemetry.
+- **RL-Factory Self-Improvement Loop & Model Registry (`src/grid_factory/rl_factory/`)**:
+  - `registry.py`: zero-GT-leakage public holdout evaluator (`evaluate_public_holdout`), strict promotion gate (`PromotionGateConfig`), and atomic JSON-backed versioned `ModelRegistry` with rollback and dashboard summary export.
+  - `evolution.py`: separable CMA-ES continuous parameter refinement (`run_cma_es_refinement`) reusing a single `pandapowerNet`, plus 2D `(topo_bin, impedance_bin)` `MAPElitesArchive` quality-diversity exploration (`run_map_elites_search`).
+  - `ppo_controller.py`: CPU PyTorch clipped PPO meta-controller with dynamic action masking, synthetic meta-MDP pretraining, GAE updates, and safe `weights_only=True` checkpointing.
+  - `loop.py`: closed-loop `run_self_improvement_loop` orchestrating calibration, sep-CMA-ES, MAP-Elites, multi-topology `HiddenLinkGNN` completion, budgeted active queries, and PI-GNN adaptation behind a strict out-of-sample promotion gate.
 
 ## Installation
 
@@ -53,12 +58,14 @@ grid-factory calibrate --case ieee39 --steps 12 --members 4 --active-rounds 2
 # Run Phase 4 PI-GNN surrogate, N-1 screening, and hidden-link completion
 grid-factory surrogate --case ieee39 --n-samples 60 --epochs 40 --steps 9
 
+# Run Phase 5 RL-Factory self-improvement loop with walk-forward promotion gate
+grid-factory evolve --case ieee39 --steps 9 --iterations 4 --budget 5.0
+
 # Run test suite
 pytest -v
 ```
 
 ## Planned Next Phases
 
-- **Phase 5**: Self-improvement loop (`RL-Factory`: MAP-Elites/CMA-ES + PPO + out-of-sample promotion gate and model registry).
 - **Phase 6**: Interactive FastAPI dashboard and self-contained HTML report export.
 - **Phase 7**: Real open-data ingestion connectors (OSM, Open-Meteo, WRI GPPD, ENTSO-E / CSV telemetry).

@@ -1,0 +1,73 @@
+"""Phase 5 RL-Factory: evolutionary search, PPO orchestration, promotion gate, and model registry."""
+
+from grid_factory.rl_factory.evolution import (
+    CMAESConfig,
+    CMAESResult,
+    EliteEntry,
+    MAPElitesArchive,
+    MAPElitesConfig,
+    MAPElitesResult,
+    run_cma_es_refinement,
+    run_map_elites_search,
+)
+from grid_factory.rl_factory.loop import (
+    IterationRecord,
+    SelfImprovementConfig,
+    SelfImprovementReport,
+    run_self_improvement_loop,
+)
+from grid_factory.rl_factory.ppo_controller import (
+    NUM_ACTIONS,
+    STATE_DIM,
+    ImprovementAction,
+    PPOConfig,
+    PPOController,
+    PPOPolicyNetwork,
+    PPOTransition,
+    PPOUpdateMetrics,
+    build_controller_state,
+    load_ppo_policy,
+    pretrain_ppo_policy,
+    save_ppo_policy,
+)
+from grid_factory.rl_factory.registry import (
+    ModelRegistry,
+    ModelVersionRecord,
+    PromotionDecision,
+    PromotionGateConfig,
+    PublicHoldoutMetrics,
+    evaluate_public_holdout,
+)
+
+__all__ = [
+    "CMAESConfig",
+    "CMAESResult",
+    "EliteEntry",
+    "ImprovementAction",
+    "IterationRecord",
+    "MAPElitesArchive",
+    "MAPElitesConfig",
+    "MAPElitesResult",
+    "ModelRegistry",
+    "ModelVersionRecord",
+    "NUM_ACTIONS",
+    "PPOConfig",
+    "PPOController",
+    "PPOPolicyNetwork",
+    "PPOTransition",
+    "PPOUpdateMetrics",
+    "PromotionDecision",
+    "PromotionGateConfig",
+    "PublicHoldoutMetrics",
+    "STATE_DIM",
+    "SelfImprovementConfig",
+    "SelfImprovementReport",
+    "build_controller_state",
+    "evaluate_public_holdout",
+    "load_ppo_policy",
+    "pretrain_ppo_policy",
+    "run_cma_es_refinement",
+    "run_map_elites_search",
+    "run_self_improvement_loop",
+    "save_ppo_policy",
+]
