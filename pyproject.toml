@@ -21,6 +21,12 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+ml = [
+    "torch>=2.2",
+]
+fast = [
+    "numba>=0.60",
+]
 
 [project.scripts]
 grid-factory = "grid_factory.cli:main"

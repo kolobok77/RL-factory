@@ -5,8 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from typing import Sequence
 
+from grid_factory.inference import (
+    CalibrationConfig,
+    run_active_calibration_loop,
+)
 from grid_factory.physics import (
     analyze_frequency_stability,
     analyze_transient_stability,
@@ -19,9 +24,15 @@ from grid_factory.physics import (
     run_n1_analysis,
     run_opf_analysis,
 )
-from grid_factory.inference import (
-    CalibrationConfig,
-    run_active_calibration_loop,
+from grid_factory.surrogate import (
+    LinkCompletionConfig,
+    PIGNNConfig,
+    complete_hidden_topology,
+    generate_surrogate_dataset,
+    predict_surrogate_power_flow,
+    screen_n1_with_surrogate,
+    train_link_predictor,
+    train_pi_gnn_surrogate,
 )
 from grid_factory.twin_lab import (
     ActiveQueryOracle,
@@ -257,6 +268,95 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_surrogate(args: argparse.Namespace) -> int:
+    grid = load_ieee_benchmark(args.case, n_zones=args.zones, seed=args.seed)
+    samples = generate_surrogate_dataset(grid, n_samples=args.n_samples, seed=args.seed)
+    cfg = PIGNNConfig(epochs=args.epochs, seed=args.seed)
+    model, report = train_pi_gnn_surrogate(samples, config=cfg, val_fraction=0.2)
+
+    # Benchmark inference speedup vs exact pandapower AC PF.
+    t0_ac = time.perf_counter()
+    ac_pf = run_ac_power_flow(grid)
+    ac_ms = (time.perf_counter() - t0_ac) * 1000.0
+    gnn_pf = predict_surrogate_power_flow(model, grid)
+    speedup = ac_ms / max(gnn_pf.inference_time_ms, 1e-3)
+
+    # N-1 screening overlap vs exact AC non-islanding line contingencies.
+    n1_gnn = screen_n1_with_surrogate(model, grid, top_k=10)
+    n1_exact = run_n1_analysis(grid, top_k_ac=None if len(grid.lines) <= 40 else 30)
+    gnn_top = {r.branch_key for r in n1_gnn.rankings}
+    exact_non_isl = sorted(
+        [c for c in n1_exact.all_cases if c.branch_type == "line" and not c.islanding],
+        key=lambda c: (c.severity_score, c.max_line_loading_pct, -c.min_bus_vm_pu),
+        reverse=True,
+    )
+    exact_top = {c.branch_key for c in exact_non_isl[:10]}
+    overlap = len(gnn_top & exact_top) / max(len(exact_top), 1)
+
+    # Self-supervised HiddenLinkGNN training (strictly without GT dropped lines) + physics-gated completion.
+    ds = generate_timeseries_dataset(grid, n_steps=args.steps, seed=args.seed)
+    problem = apply_mask(ds, MaskConfig(seed=args.seed, drop_line_fraction=args.drop_frac, hidden_zone=grid.zones()[-1]))
+    n_cal = max(2, min(args.steps - 1, int(round(args.steps * 2.0 / 3.0))))
+    cal_steps = list(range(n_cal))
+
+    link_cfg = LinkCompletionConfig(epochs=max(15, args.epochs // 2), n_mask_trials_per_grid=14, seed=args.seed)
+    link_model = train_link_predictor([problem.observed_grid], config=link_cfg)
+    comp = complete_hidden_topology(
+        problem.observed_grid,
+        problem.observations,
+        link_model,
+        cal_steps=cal_steps,
+        config=link_cfg,
+    )
+
+    dropped_pairs = {
+        (min(ln.from_bus, ln.to_bus), max(ln.from_bus, ln.to_bus))
+        for ln in grid.lines
+        if ln.line_id in set(problem.dropped_line_ids)
+    }
+    pred_top_pairs = {(min(p.from_bus, p.to_bus), max(p.from_bus, p.to_bus)) for p in comp.top_predictions}
+    top_k_hits = len(dropped_pairs & pred_top_pairs)
+
+    payload = {
+        "case": args.case,
+        "train_report": report.model_dump(),
+        "base_pf_check": {
+            "ac_converged": ac_pf.converged,
+            "ac_time_ms": round(ac_ms, 2),
+            "gnn_time_ms": round(gnn_pf.inference_time_ms, 2),
+            "speedup_x": round(speedup, 2),
+            "kirchhoff_p_mae_mw": round(gnn_pf.kirchhoff_p_mae_mw, 3),
+            "kirchhoff_q_mae_mvar": round(gnn_pf.kirchhoff_q_mae_mvar, 3),
+            "gnn_loss_mw": round(gnn_pf.total_loss_p_mw, 3),
+            "ac_loss_mw": round(ac_pf.total_loss_p_mw, 3),
+        },
+        "n1_screening": {
+            "n_contingencies": n1_gnn.n_contingencies,
+            "gnn_time_ms": round(n1_gnn.total_time_ms, 2),
+            "top10_recall": round(overlap, 3),
+        },
+        "link_completion": {
+            "dropped_lines": len(problem.dropped_line_ids),
+            "n_candidates_scored": comp.n_candidates_scored,
+            "top_k_hits": top_k_hits,
+            "accepted_count": len(comp.accepted_lines),
+            "initial_obs_cost": round(comp.initial_obs_cost, 4),
+            "final_obs_cost": round(comp.final_obs_cost, 4),
+        },
+    }
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"=== GridFactory Phase 4 PI-GNN Surrogate: {args.case} (samples={len(samples)}, epochs={args.epochs}) ===")
+        print(f"Train        : loss {report.initial_loss:.4f} -> {report.final_loss:.4f}, phys {report.initial_phys_loss:.4f} -> {report.final_phys_loss:.4f} ({report.train_time_s:.1f}s)")
+        print(f"Held-out Val : vm_MAE={report.val_vm_mae_pu:.4f} pu, flow_MAE={report.val_flow_mae_mw:.2f} MW, loss_MAPE={report.val_loss_mape_pct:.2f}%")
+        print(f"Inference    : AC={ac_ms:.2f} ms vs GNN={gnn_pf.inference_time_ms:.2f} ms ({speedup:.1f}x), Kirchhoff P={gnn_pf.kirchhoff_p_mae_mw:.2f} MW / Q={gnn_pf.kirchhoff_q_mae_mvar:.2f} MVAr")
+        print(f"N-1 Screen   : {n1_gnn.n_contingencies} contingencies in {n1_gnn.total_time_ms:.2f} ms, top-10 overlap={overlap:.1%}")
+        print(f"Link GNN     : dropped={len(problem.dropped_line_ids)}, scored={comp.n_candidates_scored}, top-{link_cfg.top_k_candidates} hits={top_k_hits}, accepted={len(comp.accepted_lines)}, obs_cost {comp.initial_obs_cost:.3f} -> {comp.final_obs_cost:.3f}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="grid-factory", description="GridFactory power-grid analysis & Twin-Lab CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -287,6 +387,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--seed", type=int, default=42)
     p_cal.add_argument("--json", action="store_true")
     p_cal.set_defaults(func=_cmd_calibrate)
+
+    p_sur = sub.add_parser("surrogate", help="Run Phase 4 PI-GNN surrogate, N-1 screening, and hidden-link completion")
+    p_sur.add_argument("--case", choices=["ieee14", "ieee39", "ieee118"], default="ieee39")
+    p_sur.add_argument("--zones", type=int, default=3)
+    p_sur.add_argument("--n-samples", type=int, default=60)
+    p_sur.add_argument("--epochs", type=int, default=40)
+    p_sur.add_argument("--steps", type=int, default=9)
+    p_sur.add_argument("--drop-frac", type=float, default=0.10)
+    p_sur.add_argument("--seed", type=int, default=42)
+    p_sur.add_argument("--json", action="store_true")
+    p_sur.set_defaults(func=_cmd_surrogate)
 
     return parser
 

@@ -2,12 +2,12 @@
 
 Self-improving power-grid modeling platform for technical/non-technical loss decomposition and static/dynamic stability analysis under partial observability.
 
-## Implemented Phases (0 -> 1 -> 2 -> 3)
+## Implemented Phases (0 -> 1 -> 2 -> 3 -> 4)
 
 - **Core (`src/grid_factory/core/`)**:
   - `schema.py`: solver-independent Pydantic v2 `Canonical Grid IR` (`GridModel`, `BusSpec`, `LineSpec`, `TransformerSpec`, `GeneratorSpec`, `StaticGenSpec`, `LoadSpec`, `ShuntSpec`, `Provenance`, `ObservationBundle`).
   - `priors.py`: voltage-class engineering priors (`0.4–500 kV`), fuel-type dynamic priors, and bounded IEEE-738-style Dynamic Line Rating (DLR) adjustment.
-  - `adapters/pandapower_adapter.py`: vectorized exact bidirectional conversion preserving element IDs, `poly_cost`, transformer taps, and signed equivalent `i0_percent` (machine-epsilon fidelity on IEEE 14, 39, and 118).
+  - `adapters/pandapower_adapter.py`: vectorized exact bidirectional conversion preserving element IDs, `poly_cost`, transformer taps, signed equivalent `i0_percent`, and cached `use_numba()` acceleration flag (`GRID_FACTORY_NUMBA=0` to disable).
 - **Multi-Physics Engine (`src/grid_factory/physics/`)**:
   - `power_flow.py`: AC Power Flow with NR -> DC-init -> flat-init -> homotopic ramp fallback, DLR weather integration, transformer core/winding loss split, and zonal loss attribution.
   - `security.py`: N-1 contingency analysis with multigraph bridge detection, DC PTDF/LODF pre-ranking, and exact AC verification.
@@ -16,18 +16,26 @@ Self-improving power-grid modeling platform for technical/non-technical loss dec
   - `opf_losses.py`: DC/AC OPF (`cost` and `min_loss`), LMPs, congestion detection, finite-difference Loss Sensitivity Factors (LSF), and regression-based separation of non-technical anomalies vs quadratic impedance drift.
 - **Synthetic `Twin-Lab` (`src/grid_factory/twin_lab/`)**:
   - `benchmarks.py`: normalized IEEE 14 / 39 / 118 benchmarks with connected zone partitioning, finite thermal limits, dynamic generator parameters, Kamada-Kawai layout coordinates, cached GT stability references, and diurnal correlated time-series generator.
-  - `masking.py`: non-bridge line dropping, voltage-tier / hidden-zone masking, impedance coarsening, zonal load aggregation, partial noisy telemetry, and budgeted `ActiveQueryOracle`.
+  - `masking.py`: prioritized non-bridge line dropping, voltage-tier / hidden-zone masking, impedance coarsening, zonal load aggregation, partial noisy telemetry, and budgeted `ActiveQueryOracle`.
   - `evaluator.py`: scale-invariant out-of-sample evaluator measuring flow MAE, voltage MAE, loss MAE/MAPE, N-1 critical F1, PV `lambda_max` error, frequency nadir error, and normalized composite score.
 - **Closed-Part Inference & Calibration (`src/grid_factory/inference/`)**:
-  - `synthesis.py`: Schur-complement Ward equivalents, missing transformer reconnection, capacity-weighted / proxy-guided zonal load disaggregation, and candidate hidden corridor synthesis.
+  - `synthesis.py`: Schur-complement Ward equivalents, missing transformer reconnection, capacity-weighted / proxy-guided zonal load disaggregation, and low-kV-safe candidate hidden corridor synthesis.
   - `calibration.py`: fast multi-snapshot physics-informed TRF calibration (`soft_l1` robust loss) reusing a single `pandapowerNet` across diverse operating points with log-impedance bounds and softmax zonal load shares.
   - `ensemble.py`: Randomized MAP uncertainty ensemble yielding epistemic spreads, 90% prediction intervals, coverage reports, and probabilistic N-1 risk scores.
   - `active_sensing.py`: Value-of-Information query ranking and budgeted closed-loop active recalibration via `ActiveQueryOracle`.
+- **Physics-Informed GNN Surrogate & Hidden-Link Completion (`src/grid_factory/surrogate/`)**:
+  - `graph_data.py`: pure PyTorch graph encoder and exact differentiable AC power-flow physics layer (matching `pandapower` to machine precision on IEEE 14/39) plus diverse operating-point dataset generation.
+  - `pi_gnn.py`: gated edge-conditioned message-passing `PhysicsInformedGridGNN` with hard bus-type state constraints, Kirchhoff residual training, observation-only semi-supervised adaptation, single-pass batched N-1 screening, and safe `weights_only=True` checkpointing.
+  - `link_completion.py`: `HiddenLinkGNN` trained strictly self-supervised via random non-bridge line masking, paired with physics-gated greedy topology completion verifying improvement on public telemetry.
 
 ## Installation
 
 ```bash
 pip install -e ".[dev]"
+# Optional extras: fast numba acceleration and CPU PyTorch ML surrogates
+pip install -e ".[dev,fast]"
+pip install --index-url https://download.pytorch.org/whl/cpu torch
+pip install --no-deps -e ".[ml]"
 ```
 
 ## Usage
@@ -42,13 +50,15 @@ grid-factory benchmark-mask --case ieee39 --steps 12
 # Run Phase 3 calibration, ensemble UQ, and active sensing on held-out slices
 grid-factory calibrate --case ieee39 --steps 12 --members 4 --active-rounds 2
 
+# Run Phase 4 PI-GNN surrogate, N-1 screening, and hidden-link completion
+grid-factory surrogate --case ieee39 --n-samples 60 --epochs 40 --steps 9
+
 # Run test suite
 pytest -v
 ```
 
 ## Planned Next Phases
 
-- **Phase 4**: Physics-informed GNN surrogate and hidden-link/parameter predictor (CPU PyTorch).
 - **Phase 5**: Self-improvement loop (`RL-Factory`: MAP-Elites/CMA-ES + PPO + out-of-sample promotion gate and model registry).
 - **Phase 6**: Interactive FastAPI dashboard and self-contained HTML report export.
 - **Phase 7**: Real open-data ingestion connectors (OSM, Open-Meteo, WRI GPPD, ENTSO-E / CSV telemetry).
